@@ -35,11 +35,18 @@ on:
 jobs:
   init-native:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Windows is excluded today: upstream `esaxx-rs` (transitively from
+        # `tokenizers`) and `ort-sys` (onnxruntime via `fastembed`) link
+        # with conflicting MSVC C runtime libraries (/MT vs /MD), so the
+        # Rust extension cannot build for `win_amd64` until the upstream
+        # CRT conflict is resolved. Re-add `windows-latest` once the wheel
+        # builds cleanly there. Tracked in the project plan; not a blocker
+        # for headroom-ai installs on Linux + macOS.
+        os: [ubuntu-latest, macos-latest]
         target: [claude, codex, copilot, openclaw]
         exclude:
           # openclaw delegates to ``headroom wrap openclaw`` which needs a
@@ -55,11 +62,6 @@ jobs:
         with:
           python-version: "3.11"
           shim-target: ${{ matrix.target }}
-
-      - name: Install coverage
-        shell: bash
-        run: |
-          python -m pip install coverage
 
       - name: Verify shim is on PATH (POSIX)
         if: runner.os != 'Windows'
@@ -81,7 +83,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          coverage run --parallel-mode -m headroom.cli init -g "${{ matrix.target }}"
+          headroom init -g "${{ matrix.target }}"
 
       - name: Assert settings file (POSIX)
         if: runner.os != 'Windows'
@@ -135,17 +137,3 @@ jobs:
               }
             }
           }
-
-      - name: Export coverage XML
-        shell: bash
-        run: |
-          coverage combine
-          coverage xml -o coverage-init-native.xml
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v4
-        with:
-          file: ./coverage-init-native.xml
-          flags: init-native
-          name: init-native-${{ matrix.os }}-${{ matrix.target }}
-          fail_ci_if_error: false

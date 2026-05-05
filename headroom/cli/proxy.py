@@ -28,6 +28,38 @@ from .main import main
     help="Port to bind to (default: 8787, env: HEADROOM_PORT)",
 )
 @click.option(
+    "--workers",
+    default=1,
+    type=click.IntRange(min=1),
+    envvar="HEADROOM_WORKERS",
+    help="Number of Uvicorn worker processes (default: 1, env: HEADROOM_WORKERS)",
+)
+@click.option(
+    "--limit-concurrency",
+    default=1000,
+    type=click.IntRange(min=1),
+    envvar="HEADROOM_LIMIT_CONCURRENCY",
+    help=(
+        "Maximum concurrent connections before Uvicorn returns 503 "
+        "(default: 1000, env: HEADROOM_LIMIT_CONCURRENCY)"
+    ),
+)
+@click.option(
+    "--max-connections",
+    default=500,
+    type=click.IntRange(min=1),
+    envvar="HEADROOM_MAX_CONNECTIONS",
+    help="Maximum upstream HTTP connections (default: 500, env: HEADROOM_MAX_CONNECTIONS)",
+)
+@click.option(
+    "--max-keepalive",
+    "max_keepalive_connections",
+    default=100,
+    type=click.IntRange(min=0),
+    envvar="HEADROOM_MAX_KEEPALIVE",
+    help="Maximum upstream keep-alive connections (default: 100, env: HEADROOM_MAX_KEEPALIVE)",
+)
+@click.option(
     "--mode",
     default=None,
     type=click.Choice(
@@ -164,22 +196,6 @@ from .main import main
     is_flag=True,
     help="Disable Read lifecycle management (stale/superseded Read compression)",
 )
-# Intelligent Context Management (ON by default)
-@click.option(
-    "--no-intelligent-context",
-    is_flag=True,
-    help="Disable IntelligentContextManager (fall back to RollingWindow)",
-)
-@click.option(
-    "--no-intelligent-scoring",
-    is_flag=True,
-    help="Disable multi-factor importance scoring (use position-based)",
-)
-@click.option(
-    "--no-compress-first",
-    is_flag=True,
-    help="Disable trying deeper compression before dropping messages",
-)
 # Memory System (Multi-Provider Support)
 @click.option(
     "--memory",
@@ -245,6 +261,17 @@ from .main import main
     "--no-learn",
     is_flag=True,
     help="Explicitly disable traffic learning even when --memory is set.",
+)
+@click.option(
+    "--min-evidence",
+    type=int,
+    default=None,
+    envvar="HEADROOM_MIN_EVIDENCE",
+    help=(
+        "Minimum number of times a pattern must be observed before it is "
+        "persisted to memory. Higher values reduce one-shot noise at the "
+        "cost of slower learning. Default: 5. (env: HEADROOM_MIN_EVIDENCE)"
+    ),
 )
 # Backend configuration
 @click.option(
@@ -313,6 +340,10 @@ def proxy(
     mode: str | None,
     host: str,
     port: int,
+    workers: int,
+    limit_concurrency: int,
+    max_connections: int,
+    max_keepalive_connections: int,
     intercept_tool_results: bool,
     no_optimize: bool,
     no_cache: bool,
@@ -330,9 +361,6 @@ def proxy(
     budget: float | None,
     code_graph: bool,
     no_read_lifecycle: bool,
-    no_intelligent_context: bool,
-    no_intelligent_scoring: bool,
-    no_compress_first: bool,
     memory: bool,
     memory_db_path: str,
     no_memory_tools: bool,
@@ -344,6 +372,7 @@ def proxy(
     memory_qdrant_api_key: str | None,
     learn: bool,
     no_learn: bool,
+    min_evidence: int | None,
     backend: str,
     anyllm_provider: str,
     anthropic_api_url: str | None,
@@ -479,6 +508,8 @@ def proxy(
         connect_timeout_seconds=connect_timeout_seconds
         if connect_timeout_seconds is not None
         else 10,
+        max_connections=max_connections,
+        max_keepalive_connections=max_keepalive_connections,
         log_file=None if is_stateless else log_file,
         log_full_messages=log_messages
         or os.environ.get("HEADROOM_LOG_MESSAGES", "").lower() in ("true", "1", "yes", "on"),
@@ -487,10 +518,6 @@ def proxy(
         code_graph_watcher=code_graph,
         # Read lifecycle: ON by default (use --no-read-lifecycle to disable)
         read_lifecycle=not no_read_lifecycle,
-        # Intelligent Context: ON by default (use --no-intelligent-context to disable)
-        intelligent_context=not no_intelligent_context,
-        intelligent_context_scoring=not no_intelligent_scoring,
-        intelligent_context_compress_first=not no_compress_first,
         # Memory System (Multi-Provider with auto-detection)
         # --learn implies --memory (need backend for storing patterns)
         # Stateless mode disables memory (requires SQLite on disk)
@@ -504,6 +531,7 @@ def proxy(
         # Stateless mode disables learning (requires filesystem)
         traffic_learning_enabled=False if is_stateless else (learn and not no_learn),
         traffic_learning_agent_type=os.environ.get("HEADROOM_AGENT_TYPE", "unknown"),
+        traffic_learning_min_evidence=min_evidence if min_evidence is not None else 5,
         # Backend (Anthropic direct, Bedrock, LiteLLM, or any-llm)
         backend=backend,
         bedrock_region=bedrock_region or region,
@@ -672,6 +700,11 @@ Press Ctrl+C to stop.
 """)
 
     try:
-        run_server(config)
+        run_kwargs: dict[str, int] = {}
+        if workers != 1:
+            run_kwargs["workers"] = workers
+        if limit_concurrency != 1000:
+            run_kwargs["limit_concurrency"] = limit_concurrency
+        run_server(config, **run_kwargs)
     except KeyboardInterrupt:
         click.echo("\nShutting down...")
