@@ -142,6 +142,28 @@ Reproduce: `python -m headroom.evals suite --tier 1` · [Full benchmarks & metho
 
 Any OpenAI-compatible client works via `headroom proxy`. MCP-native: `headroom mcp install`.
 
+### Atlas Cloud
+
+Headroom now includes a first-party `Atlas Cloud` provider factory for the platform's OpenAI-compatible LLM endpoint.
+
+- Official site: [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=headroom)
+- Base URL: `https://api.atlascloud.ai/v1`
+- Env var: `ATLASCLOUD_API_KEY`
+- Tested model IDs: `qwen/qwen3-32b`, `moonshotai/Kimi-K2-Instruct`
+
+```python
+from headroom.providers import create_atlascloud_provider
+
+provider = create_atlascloud_provider(api_key="your-atlas-key")
+```
+
+```bash
+# Route OpenAI-compatible traffic through Atlas Cloud
+OPENAI_TARGET_API_URL=https://api.atlascloud.ai/v1 \
+OPENAI_API_KEY=$ATLASCLOUD_API_KEY \
+headroom proxy
+```
+
 ## When to use · When to skip
 
 **Great fit if you…**
