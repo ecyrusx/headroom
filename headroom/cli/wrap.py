@@ -242,7 +242,7 @@ def _start_proxy(
     raise RuntimeError(f"Proxy failed to start on port {port} within 45 seconds")
 
 
-def _patch_rtk_hook_absolute_path(rtk_path: "Path") -> None:
+def _patch_rtk_hook_absolute_path(rtk_path: Path) -> None:
     """Replace bare 'rtk' calls in the Claude hook script with the absolute path.
 
     rtk init --global writes a hook script that calls 'rtk' by name, which
