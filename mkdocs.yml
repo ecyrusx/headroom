@@ -118,6 +118,7 @@ nav:
     - API: api.md
     - SDK: sdk.md
     - Metrics & Observability: metrics.md
+    - Telemetry Surfaces: telemetry.md
     - Error Codes: errors.md
     - Troubleshooting: troubleshooting.md
   - Deployment:
