@@ -255,6 +255,24 @@ def _start_proxy(
     raise RuntimeError(f"Proxy failed to start on port {port} within 45 seconds")
 
 
+def _patch_rtk_hook_absolute_path(rtk_path: Path) -> None:
+    """Replace bare 'rtk' calls in the Claude hook script with the absolute path.
+
+    rtk init --global writes a hook script that calls 'rtk' by name, which
+    fails when ~/.headroom/bin is not in PATH. This patches the script to use
+    the absolute path instead.
+    """
+    hook_script = Path.home() / ".claude" / "hooks" / "rtk-rewrite.sh"
+    if not hook_script.exists():
+        return
+    content = hook_script.read_text()
+    abs_rtk = str(rtk_path)
+    patched = content.replace("command -v rtk", f"command -v {abs_rtk}")
+    patched = patched.replace(" rtk ", f" {abs_rtk} ")
+    if patched != content:
+        hook_script.write_text(patched)
+
+
 def _setup_rtk(verbose: bool = False) -> Path | None:
     """Ensure rtk is installed and hooks are registered."""
     from headroom.rtk import get_rtk_path
@@ -276,6 +294,7 @@ def _setup_rtk(verbose: bool = False) -> Path | None:
 
     # Register hooks (idempotent)
     if register_claude_hooks(rtk_path):
+        _patch_rtk_hook_absolute_path(rtk_path)
         if verbose:
             click.echo("  rtk hooks registered in Claude Code")
     else:
