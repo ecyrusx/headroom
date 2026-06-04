@@ -465,6 +465,44 @@ def create_fireworks_provider(
     )
 
 
+def create_atlascloud_provider(
+    api_key: str | None = None,
+) -> OpenAICompatibleProvider:
+    """Create provider for Atlas Cloud.
+
+    Atlas Cloud exposes an OpenAI-compatible LLM endpoint and aggregates
+    models from multiple upstream vendors behind a single API key.
+
+    Args:
+        api_key: Atlas Cloud API key.
+
+    Returns:
+        Configured provider.
+    """
+    provider = OpenAICompatibleProvider(
+        name="atlascloud",
+        base_url="https://api.atlascloud.ai/v1",
+        api_key=api_key,
+        default_model="qwen/qwen3-32b",
+    )
+
+    provider.register_model(
+        "qwen/qwen3-32b",
+        context_window=131072,
+        supports_tools=True,
+        supports_streaming=True,
+    )
+
+    provider.register_model(
+        "moonshotai/Kimi-K2-Instruct",
+        context_window=131072,
+        supports_tools=True,
+        supports_streaming=True,
+    )
+
+    return provider
+
+
 def create_anyscale_provider(
     api_key: str | None = None,
 ) -> OpenAICompatibleProvider:
