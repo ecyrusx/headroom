@@ -783,7 +783,7 @@ class SemanticDetector:
         )
 
         # Compute similarities
-        similarities = np.dot(sentence_embeddings, self._exemplar_embeddings.T)
+        similarities = np.dot(sentence_embeddings, self._exemplar_embeddings.T)  # type: ignore[union-attr]
 
         for i, (text, start, end) in enumerate(sentences):
             # Get max similarity to any exemplar
