@@ -10,6 +10,7 @@ Anthropic), not the full input price.  This prevents overstating dollar savings.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from dataclasses import dataclass, field
@@ -62,36 +63,27 @@ try:
 except ImportError:
     _LITELLM_AVAILABLE = False
 
-# Cache resolved model names (e.g. "claude-opus-4-6" → "anthropic/claude-opus-4-6")
-_resolved_model_cache: dict[str, str] = {}
 
-
+@functools.lru_cache(maxsize=256)
 def _resolve_model(model: str) -> str:
     """Resolve to a model name LiteLLM recognises, adding provider prefix if needed.
 
     TODO: Duplicated with CostTracker._resolve_litellm_model in proxy/server.py.
     Extract to shared utility.
     """
-    if model in _resolved_model_cache:
-        return _resolved_model_cache[model]
-
     if not _LITELLM_AVAILABLE:
-        _resolved_model_cache[model] = model
         return model
 
     # Try as-is
     if model in _litellm.model_cost:
-        _resolved_model_cache[model] = model
         return model
 
     # Try provider prefixes
     for prefix in ("anthropic/", "openai/", "google/", "mistral/", "deepseek/"):
         prefixed = f"{prefix}{model}"
         if prefixed in _litellm.model_cost:
-            _resolved_model_cache[model] = prefixed
             return prefixed
 
-    _resolved_model_cache[model] = model
     return model
 
 
