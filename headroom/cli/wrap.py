@@ -87,6 +87,7 @@ _CONTEXT_TOOL_ENV = "HEADROOM_CONTEXT_TOOL"
 _CONTEXT_TOOL_RTK = "rtk"
 _CONTEXT_TOOL_LEAN_CTX = "lean-ctx"
 _VALID_CONTEXT_TOOLS = {_CONTEXT_TOOL_RTK, _CONTEXT_TOOL_LEAN_CTX}
+_DEFAULT_STARTUP_TIMEOUT_MS = 120_000
 
 
 def _live_wrap_module() -> Any:
@@ -185,6 +186,7 @@ def _start_proxy(
     region: str | None = None,
     openai_api_url: str | None = None,
     copilot_api_token: str | None = None,
+    startup_timeout_ms: int = _DEFAULT_STARTUP_TIMEOUT_MS,
 ) -> subprocess.Popen:
     """Start Headroom proxy as a background subprocess.
 
@@ -255,10 +257,12 @@ def _start_proxy(
         start_new_session=os.name == "posix",
     )
 
-    # Wait for proxy to be ready (up to 45 seconds).
+    startup_timeout_seconds = max(1, (startup_timeout_ms + 999) // 1000)
+
+    # Wait for proxy to be ready.
     # ML components (Kompress, Magika, Tree-sitter) load synchronously before
-    # uvicorn binds the port. On slower machines this can take 20-30 seconds.
-    for _i in range(45):
+    # uvicorn binds the port. On slower machines this can take 40-90 seconds.
+    for _i in range(startup_timeout_seconds):
         time.sleep(1)
         if _check_proxy(port):
             click.echo(f"  Logs: {log_path}")
@@ -275,7 +279,9 @@ def _start_proxy(
 
     proc.kill()
     log_file.close()
-    raise RuntimeError(f"Proxy failed to start on port {port} within 45 seconds")
+    raise RuntimeError(
+        f"Proxy failed to start on port {port} within {startup_timeout_seconds} seconds"
+    )
 
 
 def _setup_rtk(verbose: bool = False) -> Path | None:
@@ -1036,6 +1042,7 @@ def _run_proxy_only_watcher(
     memory: bool,
     agent_type: str,
     print_setup_lines: Callable[[], None],
+    startup_timeout_ms: int = _DEFAULT_STARTUP_TIMEOUT_MS,
 ) -> None:
     """Shared scaffolding for proxy-only wrap subcommands (no child binary launch).
 
@@ -1056,7 +1063,12 @@ def _run_proxy_only_watcher(
     try:
         _print_wrap_banner(agent_label)
         proxy_holder[0] = _ensure_proxy(
-            port, no_proxy, learn=learn, memory=memory, agent_type=agent_type
+            port,
+            no_proxy,
+            learn=learn,
+            memory=memory,
+            agent_type=agent_type,
+            startup_timeout_ms=startup_timeout_ms,
         )
         click.echo()
         print_setup_lines()
@@ -1630,6 +1642,7 @@ def _ensure_proxy(
     region: str | None = None,
     openai_api_url: str | None = None,
     copilot_api_token: str | None = None,
+    startup_timeout_ms: int = _DEFAULT_STARTUP_TIMEOUT_MS,
 ) -> subprocess.Popen | None:
     """Start or verify proxy. Returns process handle if we started it."""
     helpers = _live_wrap_module()
@@ -1784,6 +1797,7 @@ def _ensure_proxy(
                     region=region,
                     openai_api_url=openai_api_url,
                     copilot_api_token=copilot_api_token,
+                    startup_timeout_ms=startup_timeout_ms,
                 ),
             )
             click.echo(f"  Proxy ready on http://127.0.0.1:{port}")
@@ -1860,6 +1874,7 @@ def _launch_tool(
     region: str | None = None,
     openai_api_url: str | None = None,
     copilot_api_token: str | None = None,
+    startup_timeout_ms: int = _DEFAULT_STARTUP_TIMEOUT_MS,
 ) -> None:
     """Common logic: start proxy, launch tool, clean up."""
     proxy_holder: list[subprocess.Popen | None] = [None]
@@ -1887,6 +1902,7 @@ def _launch_tool(
             region=region,
             openai_api_url=openai_api_url,
             copilot_api_token=copilot_api_token,
+            startup_timeout_ms=startup_timeout_ms,
         )
 
         if code_graph:
@@ -2170,6 +2186,13 @@ def unwrap() -> None:
     "--learn", is_flag=True, help="Enable live traffic learning (patterns saved to MEMORY.md)"
 )
 @click.option("--memory", is_flag=True, help="Enable persistent cross-session memory")
+@click.option(
+    "--startup-timeout-ms",
+    default=_DEFAULT_STARTUP_TIMEOUT_MS,
+    type=int,
+    show_default=True,
+    help="Proxy startup timeout in milliseconds",
+)
 @click.option("--verbose", "-v", is_flag=True, help="Verbose output")
 @click.option("--prepare-only", is_flag=True, hidden=True)
 @click.argument("claude_args", nargs=-1, type=click.UNPROCESSED)
@@ -2182,6 +2205,7 @@ def claude(
     no_proxy: bool,
     learn: bool,
     memory: bool,
+    startup_timeout_ms: int,
     verbose: bool,
     prepare_only: bool,
     claude_args: tuple,
@@ -2202,6 +2226,7 @@ def claude(
         headroom wrap claude --no-context-tool  # Skip CLI context-tool setup
         headroom wrap claude --no-mcp           # Skip MCP retrieve tool registration
         headroom wrap claude --no-serena        # Skip Serena MCP registration
+        headroom wrap claude --startup-timeout-ms 120000
     """
     if prepare_only:
         if not no_rtk:
@@ -2273,7 +2298,13 @@ def claude(
         click.echo()
 
         proxy_holder[0] = _ensure_proxy(
-            port, no_proxy, learn=learn, memory=memory, agent_type="claude", code_graph=code_graph
+            port,
+            no_proxy,
+            learn=learn,
+            memory=memory,
+            agent_type="claude",
+            code_graph=code_graph,
+            startup_timeout_ms=startup_timeout_ms,
         )
 
         if not no_rtk:

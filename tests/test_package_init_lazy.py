@@ -101,3 +101,32 @@ def test_proxy_server_import_skips_litellm_backend() -> None:
     assert data["litellm_backend_loaded"] is False
     assert data["anyllm_backend_loaded"] is False
     assert data["litellm_loaded"] is False
+
+
+def test_dynamic_detector_import_skips_optional_ml_dependencies() -> None:
+    script = textwrap.dedent(
+        """
+        import json
+        import sys
+
+        import headroom.cache.dynamic_detector
+
+        print(json.dumps({
+            "spacy_loaded": "spacy" in sys.modules,
+            "sentence_transformers_loaded": "sentence_transformers" in sys.modules,
+            "torch_loaded": "torch" in sys.modules,
+        }))
+        """
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    data = json.loads(result.stdout.strip())
+    assert data["spacy_loaded"] is False
+    assert data["sentence_transformers_loaded"] is False
+    assert data["torch_loaded"] is False
