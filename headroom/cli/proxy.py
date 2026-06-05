@@ -1,7 +1,9 @@
 """Proxy server CLI commands."""
 
+import logging
 import os
 import sys
+import warnings
 from typing import Any, Literal, cast
 
 import click
@@ -11,6 +13,40 @@ from headroom.providers.registry import resolve_api_overrides, resolve_api_targe
 from headroom.proxy.modes import PROXY_MODE_TOKEN, normalize_proxy_mode
 
 from .main import main
+
+# ---------------------------------------------------------------------------
+# Startup log suppression.
+#
+# sentence_transformers makes HEAD/GET requests to HuggingFace Hub on every
+# worker startup to validate the model manifest.  Each request produces an
+# INFO-level httpx record and a WARNING from huggingface_hub about a missing
+# HF_TOKEN.  With 8 workers this generates ~50 noisy lines per startup.
+#
+# Placing the suppression here (module-level in the first CLI module imported)
+# ensures it is in place before sentence_transformers, huggingface_hub, or
+# httpx are initialised by any downstream import or worker fork.
+#
+# The env vars silence the warnings.warn() path ("unauthenticated requests"
+# message) which bypasses the logging system entirely.
+# ---------------------------------------------------------------------------
+
+# Env-var knobs are read by huggingface_hub before its logger hierarchy forms.
+os.environ.setdefault("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+# Logger-level suppression: httpx HEAD/GET manifest checks + HF advisory msgs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
+logging.getLogger("huggingface_hub.utils._http").setLevel(logging.ERROR)
+logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
+
+# warnings.warn() path: huggingface_hub emits UserWarning for missing tokens.
+warnings.filterwarnings("ignore", message=".*unauthenticated.*", category=UserWarning)
+warnings.filterwarnings("ignore", message=".*HF_TOKEN.*", category=UserWarning)
+warnings.filterwarnings("ignore", message=".*huggingface.*token.*", category=UserWarning)
+warnings.filterwarnings("ignore", category=UserWarning, module="huggingface_hub")
+
+# ---------------------------------------------------------------------------
 
 _CONTEXT_TOOL_ENV = "HEADROOM_CONTEXT_TOOL"
 _CONTEXT_TOOL_RTK = "rtk"
@@ -432,6 +468,21 @@ def _selected_context_tool() -> str:
     "For containerized / read-only / load-balanced deployments. "
     "(env: HEADROOM_STATELESS=true)",
 )
+@click.option(
+    "--embedding-server/--no-embedding-server",
+    default=False,
+    help="Run a dedicated embedding server sidecar (Option E). "
+    "Shares a single ONNX embedder + HNSW index across all worker processes, "
+    "saving ~600 MB RSS. Default: disabled (opt-in for testing). "
+    "(env: HEADROOM_EMBEDDING_SERVER=true)",
+)
+@click.option(
+    "--embedding-server-socket",
+    default=None,
+    help="Unix socket path for the embedding server sidecar. "
+    "Default: /tmp/headroom-embed-{port}.sock. "
+    "(env: HEADROOM_EMBEDDING_SERVER_SOCKET)",
+)
 @click.pass_context
 def proxy(
     ctx: click.Context,
@@ -487,6 +538,8 @@ def proxy(
     bedrock_profile: str | None,
     no_telemetry: bool,
     stateless: bool,
+    embedding_server: bool,
+    embedding_server_socket: str | None,
 ) -> None:
     """Start the optimization proxy server.
 
@@ -790,6 +843,35 @@ Memory (Multi-Provider):
     code_aware_line = f"  Code-Aware:   {_get_code_aware_banner_status(config)}"
     context_tool_line = f"  Context Tool: {_selected_context_tool()}"
 
+    # Performance tuning section — only shown when at least one tuning var is active.
+    _stable_turn = int(os.environ.get("HEADROOM_COMPRESSION_STABLE_AFTER_TURN", "0"))
+    _stale_turns = int(os.environ.get("HEADROOM_STALE_READ_COMPRESS_AFTER_TURNS", "0"))
+    _embed_socket = os.environ.get("HEADROOM_EMBEDDING_SERVER_SOCKET") or (
+        embedding_server and (embedding_server_socket or f"/tmp/headroom-embed-{port}.sock")
+    )
+    _tuning_lines: list[str] = []
+    if _stable_turn:
+        _tuning_lines.append(
+            f"  Prefix stability:        conservative for first {_stable_turn} turns"
+            f"  (HEADROOM_COMPRESSION_STABLE_AFTER_TURN={_stable_turn})"
+        )
+    if _stale_turns:
+        _tuning_lines.append(
+            f"  Stale read compression:  reads older than {_stale_turns} turns eligible"
+            f"  (HEADROOM_STALE_READ_COMPRESS_AFTER_TURNS={_stale_turns})"
+        )
+    if _embed_socket:
+        _tuning_lines.append(
+            f"  Embedding sidecar:       {_embed_socket}"
+        )
+    if _tuning_lines:
+        tuning_section = "\nPerformance Tuning:\n" + "\n".join(_tuning_lines)
+    else:
+        tuning_section = (
+            "\nPerformance Tuning:  (all defaults — set HEADROOM_COMPRESSION_STABLE_AFTER_TURN"
+            " / HEADROOM_STALE_READ_COMPRESS_AFTER_TURNS to tune)"
+        )
+
     click.echo(f"""
 ╔═══════════════════════════════════════════════════════════════════════╗
 ║                         HEADROOM PROXY                                 ║
@@ -809,7 +891,8 @@ Starting proxy server...
 {context_tool_line}
 {extensions_line}
 {stateless_line}{telemetry_line}
-{backend_section}
+{backend_section}{tuning_section}
+
 Routing:
   /v1/messages                    → {anthropic_url}
   /v1/chat/completions            → {openai_url}
@@ -831,6 +914,44 @@ Endpoints:
 Press Ctrl+C to stop.
 """)
 
+    # -----------------------------------------------------------------------
+    # Option E: start embedding server sidecar if requested
+    # -----------------------------------------------------------------------
+    _embed_watchdog = None
+    if embedding_server:
+        _embed_socket = embedding_server_socket or f"/tmp/headroom-embed-{config.port}.sock"
+        # Pass socket path to all worker processes via environment variable
+        os.environ["HEADROOM_EMBEDDING_SERVER_SOCKET"] = _embed_socket
+        click.echo(f"  Embedding server: starting sidecar on {_embed_socket}...")
+
+        import asyncio as _asyncio
+
+        from headroom.memory.adapters.watchdog import EmbeddingServerWatchdog
+
+        async def _start_embed_watchdog() -> Any:
+            wd = EmbeddingServerWatchdog(socket_path=_embed_socket)
+            await wd.start()
+            ok = await wd.wait_until_healthy(timeout=30.0)
+            if not ok:
+                click.echo(
+                    "  WARNING: Embedding server did not become healthy within 30s. "
+                    "Memory features may be unavailable.",
+                    err=True,
+                )
+            else:
+                click.echo("  Embedding server: ready.")
+            return wd
+
+        try:
+            _embed_watchdog = _asyncio.run(_start_embed_watchdog())
+        except Exception as _exc:
+            click.echo(
+                f"  WARNING: Failed to start embedding server sidecar: {_exc}. "
+                "Falling back to per-worker embedder.",
+                err=True,
+            )
+            os.environ.pop("HEADROOM_EMBEDDING_SERVER_SOCKET", None)
+
     try:
         run_kwargs: dict[str, Any] = {}
         if workers != 1:
@@ -844,3 +965,8 @@ Press Ctrl+C to stop.
         run_server(config, **run_kwargs)
     except KeyboardInterrupt:
         click.echo("\nShutting down...")
+    finally:
+        if _embed_watchdog is not None:
+            import asyncio as _asyncio2
+
+            _asyncio2.run(_embed_watchdog.stop())
