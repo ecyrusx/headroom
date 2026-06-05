@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Features
+
+* **proxy:** add `HEADROOM_SKIP_MEMORY_WARMUP=1` env var to defer ONNX embedder load until first memory request, saving ~86 MB RSS per worker on startup
+* **proxy:** add `/debug/rss` endpoint (loopback-only) returning per-worker RSS, GC stats, top object types, ML model registry, HNSW element count, compression cache sessions, TOIN pattern count, and request log depth
+
 ## [0.23.0](https://github.com/chopratejas/headroom/compare/v0.22.4...v0.23.0) (2026-06-04)
 
 ### Features
