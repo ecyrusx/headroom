@@ -2514,10 +2514,7 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
             type_counter: Counter[str] = Counter()
             for obj in gc.get_objects():
                 type_counter[type(obj).__name__] += 1
-            types = [
-                {"type": name, "count": cnt}
-                for name, cnt in type_counter.most_common(10)
-            ]
+            types = [{"type": name, "count": cnt} for name, cnt in type_counter.most_common(10)]
             return stats, types
 
         gc_stats, top_types = await loop.run_in_executor(None, _gc_snapshot)
